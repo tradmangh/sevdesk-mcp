@@ -9,6 +9,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodS
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isPlainHttpAllowed } from '../bao-addr.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const KEY = 'K3y-SENTINEL-0123456789abcdef'
@@ -224,4 +225,37 @@ test('revoke-self failure does not block startup', async () => {
   assert.equal(r.code, 0, r.stderr)
   assert.match(r.ran, new RegExp(`^KEY=${KEY}$`, 'm'))
   noLeak(r)
+})
+
+test('plain http is allowed only for loopback, 10/8 and 172.16/12', () => {
+  for (const h of ['127.0.0.1', '127.8.9.10', '[::1]', '10.0.0.1', '10.53.0.1', '10.255.255.255', '172.16.0.1', '172.20.1.2', '172.31.255.255']) {
+    assert.equal(isPlainHttpAllowed(h), true, h)
+  }
+  for (const h of ['172.15.0.1', '172.32.0.1', '192.168.0.10', '169.254.169.254', '11.0.0.1', '8.8.8.8', '100.64.0.1', 'localhost', 'openbao.x.xpo.at', '10.53.0.1.evil.example', '[2001:db8::1]', '[::ffff:8.8.8.8]', '']) {
+    assert.equal(isPlainHttpAllowed(h), false, h)
+  }
+  // shorthand and hex forms are normalised by URL() before the check
+  assert.equal(isPlainHttpAllowed(new URL('http://0x0a350001:8200').hostname), true)
+  assert.equal(isPlainHttpAllowed(new URL('http://0x08080808:8200').hostname), false)
+})
+
+test('fail closed: plain http to a non-private host is refused before any request or login', async () => {
+  handler = happyHandler()
+  for (const addr of ['http://8.8.8.8:8200', 'http://192.168.0.10:8200', 'http://openbao.x.xpo.at:8200', 'http://172.32.0.1:8200']) {
+    const r = await run({ BAO_ADDR: addr, SUPERGATEWAY_API_KEY: STALE })
+    assert.equal(r.code, 1, addr)
+    assert.equal(r.ran, null, 'server must not start')
+    assert.match(r.stderr, /plain http to a host outside loopback/, addr)
+    assert.equal(requests.length, 0)
+    noLeak(r)
+  }
+})
+
+test('https to a non-private host passes the transport check', async () => {
+  handler = happyHandler()
+  // 127.0.0.1:1 refuses the connection, so this fails later at the request, not at the address check.
+  const r = await run({ BAO_ADDR: 'https://127.0.0.1:1', BAO_RETRY_DELAY_MS: '1' })
+  assert.equal(r.code, 1)
+  assert.ok(!r.stderr.includes('plain http'))
+  assert.match(r.stderr, /approle login: request failed/)
 })

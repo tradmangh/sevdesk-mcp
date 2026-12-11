@@ -1,6 +1,8 @@
 // Reads the MCP client key from OpenBao (AppRole login -> KV v2 read) and prints ONLY the key to stdout.
 // Diagnostics go to stderr and carry a stage plus an HTTP status or error code, never a response body,
 // the key, role_id or secret_id. Exit 0 = key printed, exit 1 = no key (the caller must not start).
+import { isPlainHttpAllowed } from './bao-addr.mjs'
+
 const KV_PATH = 'secret/data/services/sevdesk-mcp'
 const FIELD = 'mcp_api_key'
 const ATTEMPTS = 5
@@ -24,6 +26,10 @@ try {
 }
 if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) {
   fail('BAO_ADDR must be an http(s) URL without credentials')
+}
+
+if (base.protocol === 'http:' && !isPlainHttpAllowed(base.hostname)) {
+  fail('BAO_ADDR uses plain http to a host outside loopback, 10/8 and 172.16/12; use https or a WireGuard/Docker-local address')
 }
 if (!roleId || !secretId) fail('BAO_ROLE_ID and BAO_SECRET_ID are required')
 
