@@ -82,6 +82,38 @@ Add to `.mcp.json` in your project directory (project-specific) or `~/.claude/.m
 }
 ```
 
+## OpenBao key delivery (container start)
+
+The container does not take its client key from an environment variable. At every start,
+`entrypoint.sh` calls `bao-read-key.mjs`, which logs in to OpenBao with the read-only AppRole
+`sevdesk-mcp-reader`, reads `secret/services/sevdesk-mcp` field `mcp_api_key`, revokes its login
+token, and exports the key as `SUPERGATEWAY_API_KEY` for `supergateway` only. A plain container
+restart therefore applies a rotated key.
+
+- **Fail closed, no fallback.** If OpenBao is unreachable, the login or read is refused, or the field is
+  missing or malformed, the container exits and does not start. A `SUPERGATEWAY_API_KEY` left in the
+  container environment is discarded and never used: a stale value would keep accepting a key that was
+  rotated away. Transient errors (network, 5xx, 429) are retried 5 times, 2 s apart; 4xx errors are not.
+  Docker's restart policy retries after that.
+- **No key in logs, argv or trace.** The helper prints the key to stdout only (captured by the entrypoint,
+  never echoed), diagnostics carry a stage and an HTTP status but never a response body, and `set +x`
+  guards the assignment. `BAO_*` is unset before `exec`, so the server and its child do not hold the
+  AppRole credentials.
+- **Runtime env (Coolify, mark the last two as secrets, runtime only, not build args):**
+
+  | Variable | Value |
+  |---|---|
+  | `BAO_ADDR` | OpenBao URL reachable from the container, e.g. `http://10.53.0.1:8200` |
+  | `BAO_ROLE_ID` | `role_id` of AppRole `sevdesk-mcp-reader` |
+  | `BAO_SECRET_ID` | a `secret_id` for that role (TTL 90 days; re-mint at about 80 days) |
+
+  After the new image is verified, delete the old `SUPERGATEWAY_API_KEY` Coolify variable. It is ignored
+  and only leaves a stale copy of the key behind.
+- **Policy and role:** `sevdesk-mcp-reader` (read on `secret/data/services/sevdesk-mcp` and `revoke-self`
+  only), in `at-xpo-x` `infrastructure/openbao/policies/`, provisioned by `xpo-ops`
+  `scripts/provision_sevdesk_mcp_reader_approle.sh`. The role is bound to the container network CIDR.
+- **Test:** `pnpm test:entrypoint` (Node built-in runner, loopback fake OpenBao, no network).
+
 ## Available Tools (76 total)
 
 ### Contacts (6 tools)

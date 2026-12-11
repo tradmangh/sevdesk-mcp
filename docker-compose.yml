@@ -6,6 +6,9 @@ services:
     environment:
       - SEVDESK_API_TOKEN=${SEVDESK_API_TOKEN}
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+      - BAO_ADDR=${BAO_ADDR}
+      - BAO_ROLE_ID=${BAO_ROLE_ID}
+      - BAO_SECRET_ID=${BAO_SECRET_ID}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:8000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
