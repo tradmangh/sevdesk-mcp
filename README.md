@@ -82,6 +82,71 @@ Add to `.mcp.json` in your project directory (project-specific) or `~/.claude/.m
 }
 ```
 
+## OpenBao key delivery (container start)
+
+The container does not take its client key from an environment variable. At every start,
+`entrypoint.sh` calls `bao-read-key.mjs`, which logs in to OpenBao with the read-only AppRole
+`sevdesk-mcp-reader`, reads `secret/services/sevdesk-mcp` field `mcp_api_key`, revokes its login
+token, and exports the key as `SUPERGATEWAY_API_KEY` for `supergateway` only. A plain container
+restart therefore applies a rotated key.
+
+- **Fail closed, no fallback.** If OpenBao is unreachable, the login or read is refused, or the field is
+  missing or malformed, the container exits and does not start. A `SUPERGATEWAY_API_KEY` left in the
+  container environment is discarded and never used: a stale value would keep accepting a key that was
+  rotated away. Transient errors (network, 5xx, 429) are retried 5 times, 2 s apart; 4xx errors are not.
+  Docker's restart policy retries after that.
+- **No key in logs, argv or trace.** The helper prints the key to stdout only (captured by the entrypoint,
+  never echoed), diagnostics carry a stage and an HTTP status but never a response body, and `set +x`
+  guards the assignment. `BAO_*` is unset before `exec`, so the server and its child do not hold the
+  AppRole credentials.
+- **Runtime env (Coolify, mark the last two as secrets, runtime only, not build args):**
+
+  | Variable | Value |
+  |---|---|
+  | `BAO_ADDR` | OpenBao URL reachable from the container, e.g. `http://10.53.0.1:8200` |
+  | `BAO_ROLE_ID` | `role_id` of AppRole `sevdesk-mcp-reader` |
+  | `BAO_SECRET_ID` | a `secret_id` for that role (TTL 90 days; re-mint at about 80 days) |
+
+  **Keep the old `SUPERGATEWAY_API_KEY` Coolify variable (marked secret) for now.** The new image ignores
+  it, but it is the rollback path (see "Rollback" below). Delete it only after the first live rotation and
+  the Bifrost acceptance test have both passed.
+- **`BAO_ADDR` transport.** The AppRole `secret_id` and the login token are sent in clear over plain
+  `http://`, so the helper accepts `http://` only for a literal IP in loopback (`127/8`, `::1`), `10/8`
+  (this includes the WireGuard mesh `10.53-55.x`) or `172.16/12` (Docker networks). Any other `http://`
+  address (a hostname, a public IP, `192.168/16`, link-local) makes the container exit 1 before any request
+  is sent. `https://` is accepted for any host. The check is in `bao-addr.mjs` and covered by
+  `pnpm test:entrypoint`.
+- **Policy and role:** `sevdesk-mcp-reader` (read on `secret/data/services/sevdesk-mcp` and `revoke-self`
+  only), in `at-xpo-x` `infrastructure/openbao/policies/`, provisioned by `xpo-ops`
+  `scripts/provision_sevdesk_mcp_reader_approle.sh`. The role is bound to the container network CIDR.
+- **Test:** `pnpm test:entrypoint` (Node built-in runner, loopback fake OpenBao, no network).
+
+### Rollback
+
+Which path applies depends on whether a live key rotation has happened since the OpenBao image was deployed.
+
+1. **Before the first live rotation (the Coolify `SUPERGATEWAY_API_KEY` is still current).** Redeploy the
+   previous image tag in Coolify. The old image reads `SUPERGATEWAY_API_KEY` from the environment, so this
+   is enough. This is why the old variable stays until step 3 below. The `BAO_*` variables can stay set;
+   the old image ignores them.
+2. **After a rotation (the Coolify value is stale).** The old Coolify value no longer matches the key in
+   OpenBao and Bifrost, so redeploying the previous image tag would accept a key that was rotated away and
+   lock the current clients out. Do not do that. Instead restore the previous KV version and restart the
+   container on the current image:
+
+   ```sh
+   bao kv rollback -version=<previous-version> secret/services/sevdesk-mcp   # custodian, never print the value
+   # then restart sd-mcp in Coolify; the entrypoint reads the restored key at start
+   ```
+
+   Also restore the matching key for Bifrost (on-host template and restart), and verify with a `/mcp` call
+   that the restored key returns 200 and a different key returns 401.
+3. **Cleanup.** After the first live rotation and the Bifrost acceptance test have passed, delete
+   `SUPERGATEWAY_API_KEY` from Coolify. From then on only path 2 applies.
+
+If OpenBao itself is down, sd-mcp does not start (fail closed). That is an accepted trade-off: a running
+container is unaffected, but a restart or redeploy waits for OpenBao.
+
 ## Available Tools (76 total)
 
 ### Contacts (6 tools)
