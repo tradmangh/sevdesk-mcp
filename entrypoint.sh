@@ -3,7 +3,7 @@
 # The key is read from OpenBao (secret/services/sevdesk-mcp : mcp_api_key) at every container
 # start, with a read-only AppRole (sevdesk-mcp-reader), so a key rotation in OpenBao is applied
 # by a plain restart. /health stays unauthenticated for Uptime Kuma.
-# Claude connector sends "Authorization: Bearer <key>".
+# Claude connector sends "Authorization: Bearer <key>" (or OAuth 2.0 JWT when OAUTH_ISSUER is set).
 #
 # Fail closed: if OpenBao cannot be reached or answers anything but the key, the container exits
 # and never starts. There is deliberately NO fallback to a SUPERGATEWAY_API_KEY from the
@@ -35,6 +35,10 @@ export SUPERGATEWAY_API_KEY
 
 # The server and its child do not need the AppRole credentials.
 unset BAO_ADDR BAO_ROLE_ID BAO_SECRET_ID
+
+if [ -n "${OAUTH_ISSUER:-}" ]; then
+  exec node "$HERE/auth-proxy.mjs"
+fi
 
 exec supergateway \
   --stdio "exec sevdesk-mcp" \

@@ -7,7 +7,7 @@ WORKDIR /app
 
 EXPOSE 8000
 
-COPY entrypoint.sh bao-read-key.mjs bao-addr.mjs /app/
+COPY entrypoint.sh bao-read-key.mjs bao-addr.mjs auth-proxy.mjs /app/
 RUN chmod +x /app/entrypoint.sh
 
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
